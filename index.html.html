@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Hand Gesture Interactive 3D Particle System</title>
+<style>
+  body { margin: 0; overflow: hidden; background: black; }
+  #info {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    color: #fff;
+    font-family: Arial, sans-serif;
+    background: rgba(0,0,0,0.6);
+    padding: 10px;
+    border-radius: 8px;
+    z-index: 10;
+  }
+</style>
+</head>
+<body>
+
+<div id="info">
+<b>Hand Gesture 3D Particles</b><br>
+Pinch → Expand / Contract<br>
+Move Hand Up/Down → Color Change<br>
+Open Palm → Change Shape
+</div>
+
+<video id="video" autoplay playsinline style="display:none"></video>
+
+<!-- TensorFlow.js + Handpose -->
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.10.0"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/handpose"></script>
+
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.159/build/three.module.js';
+
+/* ================= SCENE ================= */
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0x000000, 10, 60);
+
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 1000);
+camera.position.z = 18;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+const light = new THREE.PointLight(0xffffff, 1);
+light.position.set(10, 15, 10);
+scene.add(light);
+
+/* ================= PARTICLES ================= */
+const COUNT = 10000;
+const geometry = new THREE.BufferGeometry();
+const positions = new Float32Array(COUNT * 3);
+const colors = new Float32Array(COUNT * 3);
+
+const color = new THREE.Color();
+
+geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+const material = new THREE.PointsMaterial({
+  size: 0.12,
+  vertexColors: true,
+  transparent: true,
+  blending: THREE.AdditiveBlending
+});
+
+const particles = new THREE.Points(geometry, material);
+scene.add(particles);
+
+/* ================= SHAPES ================= */
+const shapes = ['sphere', 'heart', 'flower', 'saturn', 'firework'];
+let shapeIndex = 0;
+
+function applyShape(type) {
+  for (let i = 0; i < COUNT; i++) {
+    let x=0,y=0,z=0;
+    const t = Math.random() * Math.PI * 2;
+
+    if (type === 'sphere') {
+      const u = Math.random();
+      const v = Math.random();
+      const theta = 2 * Math.PI * u;
+      const phi = Math.acos(2 * v - 1);
+      x = Math.sin(phi) * Math.cos(theta);
+      y = Math.sin(phi) * Math.sin(theta);
+      z = Math.cos(phi);
+    }
+
+    if (type === 'heart') {
+      x = 16 * Math.pow(Math.sin(t), 3);
+      y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t);
+      z = (Math.random() - 0.5) * 6;
+    }
+
+    if (type === 'flower') {
+      const r = Math.sin(5 * t) * 4;
+      x = r * Math.cos(t);
+      y = r * Math.sin(t);
+      z = (Math.random() - 0.5) * 2;
+    }
+
+    if (type === 'saturn') {
+      const r = 6 + Math.random() * 2;
+      x = Math.cos(t) * r;
+      z = Math.sin(t) * r;
+      y = (Math.random() - 0.5);
+    }
+
+    if (type === 'firework') {
+      const r = Math.random() * 8;
+      const a = Math.random() * Math.PI * 2;
+      const b = Math.random() * Math.PI;
+      x = r * Math.sin(b) * Math.cos(a);
+      y = r * Math.cos(b);
+      z = r * Math.sin(b) * Math.sin(a);
+    }
+
+    positions[i*3] = x * 0.3;
+    positions[i*3+1] = y * 0.3;
+    positions[i*3+2] = z * 0.3;
+
+    color.setHSL(Math.random(), 1, 0.6);
+    colors.set([color.r, color.g, color.b], i*3);
+  }
+  geometry.attributes.position.needsUpdate = true;
+  geometry.attributes.color.needsUpdate = true;
+}
+
+applyShape('sphere');
+
+/* ================= HAND TRACKING ================= */
+const video = document.getElementById('video');
+navigator.mediaDevices.getUserMedia({ video: true }).then(s => video.srcObject = s);
+
+const model = await handpose.load();
+let lastPalmOpen = false;
+
+async function detectHand() {
+  const hands = await model.estimateHands(video);
+  if (hands.length) {
+    const lm = hands[0].landmarks;
+
+    // Pinch distance
+    const d = Math.hypot(lm[4][0] - lm[8][0], lm[4][1] - lm[8][1]);
+    const scale = THREE.MathUtils.clamp(300 / d, 0.6, 2.5);
+    particles.scale.set(scale, scale, scale);
+
+    // Color change by hand height
+    const hue = lm[0][1] / video.videoHeight;
+    for (let i = 0; i < COUNT; i++) {
+      color.setHSL(hue, 1, 0.6);
+      colors.set([color.r, color.g, color.b], i*3);
+    }
+    geometry.attributes.color.needsUpdate = true;
+
+    // Open palm → change shape
+    const palmOpen = lm[8][1] < lm[6][1] && lm[12][1] < lm[10][1];
+    if (palmOpen && !lastPalmOpen) {
+      shapeIndex = (shapeIndex + 1) % shapes.length;
+      applyShape(shapes[shapeIndex]);
+    }
+    lastPalmOpen = palmOpen;
+  }
+  requestAnimationFrame(detectHand);
+}
+
+detectHand();
+
+/* ================= LOOP ================= */
+function animate() {
+  requestAnimationFrame(animate);
+  particles.rotation.y += 0.002;
+  renderer.render(scene, camera);
+}
+animate();
+
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
